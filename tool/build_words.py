@@ -1,0 +1,346 @@
+"""Builds assets/words.json from a Hebrew Wiktionary dump.
+
+Usage:
+  python -I tool/build_words.py <hewiktionary-pages-articles.xml.bz2> <he_full.txt> <wiki_cache.json> <out.json>
+
+Sources:
+  dump: https://dumps.wikimedia.org/hewiktionary/latest/hewiktionary-latest-pages-articles.xml.bz2
+  frequency list: https://github.com/hermitdave/FrequencyWords (content/2018/he/he_full.txt)
+
+Only single words that have a definition, an example sentence and an English
+translation are kept. Every word gets a rarity 1..5 (5 = rarest) from the
+frequency list, and the Hebrew/English Wikipedia titles when such pages exist.
+"""
+import bz2
+import io
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
+
+EQ = '\u0002'  # stands for {{=}} until templates are resolved
+SRC = '\u0001'  # separates a quote from its source
+MAX_SECTIONS = 3
+MAX_SENSES = 4
+MAX_EXAMPLES = 2
+MAX_EXAMPLE_LEN = 320
+
+NIKUD = re.compile(r'[֑-ׇ]')
+HEB_WORD = re.compile(r'^[א-ת]{2,}$')
+SKIP_POS = ('פרטי', 'תחילית', 'סופית', 'צרף', 'צירוף', 'ביטוי', 'היגד', 'אות')
+TAG_TEMPLATES = {
+    'מקרא': 'לשון המקרא', 'חזל': 'לשון חז"ל', 'סלנג': 'סלנג', 'עממי': 'עממי',
+    'בהשאלה': 'בהשאלה', 'חידוש': 'חידוש',
+}
+TAG_ARG_TEMPLATES = ('רובד', 'משלב', 'הקשר')
+LAYERS = {'חזל': 'לשון חז"ל', 'מקרא': 'לשון המקרא', 'תנך': 'לשון המקרא'}
+AUTHOR_FIRST = ('צטבי', 'צטשיר', 'צטזמר', 'צטספר', 'צט/שיר')
+QUOTE_PREFIX = {
+    'צט/משנה': 'משנה', 'צט/בבלי': 'תלמוד בבלי', 'צט/ירושלמי': 'תלמוד ירושלמי',
+    'צט/ירושלמי הלכה': 'תלמוד ירושלמי', 'צט/תוספתא': 'תוספתא', 'צט/רבה': 'מדרש רבה',
+    'צט/הכוזרי': 'ספר הכוזרי', 'צט/אונקלוס': 'תרגום אונקלוס', 'צט/תנחומא': 'מדרש תנחומא',
+    'צטפדיה': 'ויקיפדיה',
+}
+QUOTE_OTHER = ('הדגשה', 'עיתונות', 'מאגרים', 'ציטוטון', 'ציטוט')
+TEXT_ARG_TEMPLATES = ('שם מדעי', 'יוונית', 'ערבית', 'ארמית', 'אכדית', 'לטינית', 'אנגלית')
+
+
+def is_url_like(s):
+    return bool(re.search(r'https?:|www\.|\.(asp|html?|php)|[?/]|' + EQ, s)) or not re.search(r'[א-ת]', s)
+
+
+def split_args(body):
+    parts = body.split('|')
+    name = parts[0].strip().replace('‏', '')
+    pos, named = [], {}
+    for p in parts[1:]:
+        m = re.match(r'^\s*([\wא-ת" ]{1,25}?)\s*=(.*)$', p, re.S)
+        if m:
+            named[m.group(1).strip()] = m.group(2).strip()
+        else:
+            pos.append(p.strip())
+    return name, pos, named
+
+
+class Line:
+    """Cleans one wikitext line, collecting tags and English translations."""
+
+    def __init__(self):
+        self.tags = []
+        self.english = []
+
+    def template(self, body):
+        if body.strip() == '=':
+            return EQ
+        name, pos, named = split_args(body)
+        if name == 'ת':
+            if pos and pos[0] == 'אנגלית':
+                self.english += [p for p in pos[1:] if p]
+            return ''
+        if name in TAG_TEMPLATES:
+            self.tags.append(TAG_TEMPLATES[name])
+            return ''
+        if name in TAG_ARG_TEMPLATES:
+            self.tags += [LAYERS.get(p, p) for p in pos if p]
+            return ''
+        if name == 'ש':
+            return ' '
+        if name in TEXT_ARG_TEMPLATES:
+            return pos[0] if pos else ''
+        if name.startswith('צט') or name in QUOTE_OTHER:
+            return self.quote(name, pos, named)
+        return ''
+
+    def quote(self, name, pos, named):
+        text = pos[0] if pos else named.get('תוכן', '')
+        rest = [p for p in pos[1:] if p]
+        if name == 'צט/תנ"ך':
+            src = ' '.join(rest[:2]) + (', ' + rest[2] if len(rest) > 2 else '')
+        elif name in QUOTE_PREFIX:
+            ref = ' '.join(rest[:2]) + (', ' + rest[2] if len(rest) > 2 else '')
+            src = QUOTE_PREFIX[name] + (', ' + ref if ref else '')
+        else:
+            rest = [p for p in rest if not is_url_like(p)]
+            if name in AUTHOR_FIRST:
+                rest.reverse()
+            src = ', '.join(rest[:2]) or named.get('מקור', '')
+        return text + SRC + src
+
+    def clean(self, s):
+        s = re.sub(r'<!--.*?-->', '', s, flags=re.S)
+        s = re.sub(r'<ref[^>]*/>|<ref[^>]*>.*?</ref>', '', s, flags=re.S)
+        s = re.sub(r'\[\[(?:תמונה|קובץ|File|Image):[^\]]*\]\]', '', s)
+        s = re.sub(r'\[\[(?:[^\]|]*\|)?([^\]]*)\]\]', r'\1', s)
+        s = re.sub(r'\[https?:[^\s\]]*\s*([^\]]*)\]', r'\1', s)
+        while True:
+            new = re.sub(r'\{\{([^{}]*)\}\}', lambda m: self.template(m.group(1)), s)
+            if new == s:
+                break
+            s = new
+        s = re.sub(r"'''(.+?)'''", r'<b>\1</b>', s)
+        s = s.replace("''", '').replace(EQ, '=')
+        s = re.sub(r'<br\s*/?>', ' ', s)
+        s = re.sub(r'<(?!/?b>)[^>]*>', '', s)
+        s = re.sub(r'[{}\[\]]', '', s)
+        s = s.replace('&nbsp;', ' ').replace('‏', '').replace('‎', '')
+        s = re.sub(r'\(\s*\)', '', s)
+        s = re.sub(r'\s+([.,;:])', r'\1', s)
+        return re.sub(r'\s+', ' ', s).strip()
+
+
+def clean_source(s):
+    s = re.sub(r'</?b>', '', s).strip(' ()–-,')
+    return s if 1 < len(s) <= 90 else ''
+
+
+def parse_example(raw):
+    line = Line()
+    s = line.clean(raw.lstrip('*: '))
+    text, _, src = s.partition(SRC)
+    src = src.replace(SRC, ' ')
+    if not src:
+        # "quote" (source) written out by hand
+        m = re.match(r'^(.*\S)\s*\(([^()]{3,80})\)\s*\.?$', text)
+        if m and '<b>' not in m.group(2):
+            text, src = m.group(1), m.group(2)
+    text = text.strip(' "”“')
+    if len(re.sub(r'</?b>', '', text)) < 8 or not re.search(r'[א-ת]', text):
+        return None
+    if text.count('<b>') != text.count('</b>'):
+        text = re.sub(r'</?b>', '', text)
+    return {'t': text, 's': clean_source(src)}
+
+
+def example_rank(ex):
+    """Plain modern sentences first, then modern quotes, then classical ones."""
+    plain = NIKUD.sub('', ex['t']) == ex['t']
+    return (0 if not ex['s'] and plain else 1 if plain else 2, len(ex['t']))
+
+
+def param(text, key):
+    m = re.search(r'\|\s*' + key + r'\s*=\s*([^\n|}]*)', text)
+    return m.group(1).strip() if m else ''
+
+
+def parse_section(heading, body):
+    head = Line().clean(heading)
+    head = re.sub(r'</?b>', '', head)
+    if not HEB_WORD.match(NIKUD.sub('', head).replace('־', '')):
+        return None
+    pos = re.sub(r'[־\-]', ' ', param(body, 'חלק דיבר'))
+    if not pos and 'ניתוח דקדוקי לפועל' in body:
+        pos = 'פועל'
+    if any(k in pos for k in SKIP_POS):
+        return None
+    gender = param(body, 'מין')
+    if not re.match(r'^[א-ת ,/]{0,20}$', gender):
+        gender = ''
+    parts = re.split(r'^===\s*(.*?)\s*===\s*$', body, flags=re.M)
+    english, senses = [], []
+    for i in range(1, len(parts) - 1, 2):
+        if parts[i].startswith('תרגום'):
+            line = Line()
+            line.clean(parts[i + 1])
+            english += line.english
+    cur = None
+    for raw in parts[0].split('\n'):
+        raw = raw.strip()
+        if re.match(r'^#[:*]', raw):
+            if cur is not None and 'משפט מדגים' not in raw:
+                ex = parse_example(raw[1:])
+                if ex:
+                    cur['x'].append(ex)
+        elif raw.startswith('#') and not raw.startswith('##'):
+            line = Line()
+            d = line.clean(raw[1:]).partition(SRC)[0]
+            d = re.sub(r'</?b>', '', d).strip(' ;,')
+            english = line.english + english if not senses else english + line.english
+            cur = {'d': d, 't': list(dict.fromkeys(line.tags))[:3], 'x': []}
+            if len(d) >= 2 and re.search(r'[א-ת]', d):
+                senses.append(cur)
+            else:
+                cur = None
+    for s in senses:
+        s['x'] = sorted([e for e in s['x'] if len(e['t']) <= MAX_EXAMPLE_LEN] or s['x'][:1],
+                        key=example_rank)[:MAX_EXAMPLES]
+    if not senses:
+        return None
+    en = []
+    for e in english:
+        e = re.sub(r'\s+', ' ', re.sub(r'</?b>|[\[\]]', '', e)).strip()
+        if e and re.match(r"^[A-Za-z][A-Za-z '\-().,/]*$", e) and e.lower() not in [x.lower() for x in en]:
+            en.append(e)
+    return {'h': head, 'p': pos, 'g': gender, 's': senses[:MAX_SENSES], 'en': en[:6]}
+
+
+def parse_page(title, text):
+    if not HEB_WORD.match(title):
+        return None
+    parts = re.split(r'^==\s*([^=\n][^\n]*?)\s*==\s*$', text, flags=re.M)
+    entries = []
+    for i in range(1, len(parts) - 1, 2):
+        e = parse_section(parts[i], parts[i + 1])
+        if e:
+            entries.append(e)
+    entries = entries[:MAX_SECTIONS]
+    if not entries or not any(e['en'] for e in entries):
+        return None
+    if not any(s['x'] for e in entries for s in e['s']):
+        return None
+    m = re.search(r'ויקיפדיה\s*=\s*([^|}\n]+)', text)
+    return {'w': title, 'e': entries, '_wp': m.group(1).strip() if m else ''}
+
+
+def read_pages(path):
+    with bz2.open(path, 'rb') as f:
+        for _, el in ET.iterparse(f):
+            if el.tag.rsplit('}', 1)[-1] != 'page':
+                continue
+            ns = el.find('{*}ns').text
+            redirect = el.find('{*}redirect') is not None
+            title = el.find('{*}title').text
+            text = el.find('{*}revision/{*}text').text or ''
+            el.clear()
+            if ns == '0' and not redirect:
+                yield title, text
+
+
+def wiki_lookup(lang, titles, cache, cache_path, langlink=None):
+    """Fills cache[lang][title] = {'t': real title, 'll': langlink, 'dis': bool} or None."""
+    store = cache.setdefault(lang, {})
+    todo = [t for t in dict.fromkeys(titles) if t and t not in store]
+    for i in range(0, len(todo), 50):
+        chunk = todo[i:i + 50]
+        q = {'action': 'query', 'format': 'json', 'formatversion': '2', 'redirects': '1',
+             'prop': 'pageprops' + ('|langlinks' if langlink else ''), 'ppprop': 'disambiguation',
+             'titles': '|'.join(chunk)}
+        if langlink:
+            q.update({'lllang': langlink, 'lllimit': '500'})
+        url = 'https://%s.wikipedia.org/w/api.php?%s' % (lang, urllib.parse.urlencode(q))
+        req = urllib.request.Request(url, headers={'User-Agent': 'WordOfTheDayBuilder/1.0 (personal app)'})
+        for attempt in range(8):
+            try:
+                data = json.load(urllib.request.urlopen(req, timeout=60))['query']
+                break
+            except urllib.error.HTTPError as e:
+                if e.code != 429 or attempt == 7:
+                    raise
+                time.sleep(int(e.headers.get('Retry-After') or 0) or 5 * (attempt + 1))
+        alias = {}
+        for kind in ('normalized', 'redirects'):
+            for r in data.get(kind, []):
+                alias[r['from']] = r['to']
+        pages = {p['title']: p for p in data.get('pages', [])}
+        for t in chunk:
+            real = alias.get(t, t)
+            real = alias.get(real, real)
+            p = pages.get(real)
+            if not p or p.get('missing') or p.get('invalid'):
+                store[t] = None
+            else:
+                ll = p.get('langlinks') or []
+                store[t] = {'t': p['title'], 'll': ll[0]['title'] if ll else '',
+                            'dis': 'pageprops' in p}
+        if (i // 50) % 20 == 0:
+            print('  %s.wikipedia %d/%d' % (lang, i + len(chunk), len(todo)))
+            with open(cache_path, 'w', encoding='utf-8') as f:
+                json.dump(cache, f, ensure_ascii=False)
+        time.sleep(1)
+    with open(cache_path, 'w', encoding='utf-8') as f:
+        json.dump(cache, f, ensure_ascii=False)
+    return store
+
+
+def main():
+    dump, freq_path, cache_path, out = sys.argv[1:5]
+    freq = {}
+    with open(freq_path, encoding='utf-8') as f:
+        for line in f:
+            w, _, c = line.rstrip('\n').rpartition(' ')
+            freq[w] = int(c)
+
+    words = [w for w in (parse_page(t, x) for t, x in read_pages(dump)) if w]
+    print('words:', len(words))
+
+    cache = {}
+    if os.path.exists(cache_path):
+        with open(cache_path, encoding='utf-8') as f:
+            cache = json.load(f)
+    he_titles = [w['_wp'] or w['w'] for w in words]
+    he = wiki_lookup('he', he_titles, cache, cache_path, langlink='en')
+    first_en = [next((e['en'][0] for e in w['e'] if e['en']), '') for w in words]
+    en = wiki_lookup('en', first_en, cache, cache_path)
+
+    counts = sorted(freq.get(w['w'], 0) for w in words if freq.get(w['w'], 0) > 0)
+    cuts = [counts[len(counts) * k // 4] for k in (1, 2, 3)]
+    dist = [0] * 6
+    for w, ht, et in zip(words, he_titles, first_en):
+        c = freq.get(w['w'], 0)
+        w['r'] = 5 if c == 0 else 4 - sum(c >= cut for cut in cuts)
+        dist[w['r']] += 1
+        hp = he.get(ht)
+        # a curated link is trusted; a same-named page only if it is not a disambiguation page
+        if hp and (w['_wp'] or not hp['dis']):
+            w['he'] = hp['t']
+            if hp['ll']:
+                w['en'] = hp['ll']
+        if 'en' not in w and en.get(et) and not en[et]['dis']:
+            w['en'] = en[et]['t']
+        del w['_wp']
+    print('rarity distribution 1..5:', dist[1:], 'cuts:', cuts)
+    print('with he wiki:', sum('he' in w for w in words), 'with en wiki:', sum('en' in w for w in words))
+
+    with open(out, 'w', encoding='utf-8') as f:
+        json.dump(words, f, ensure_ascii=False, separators=(',', ':'))
+    print('wrote', out, os.path.getsize(out), 'bytes')
+
+
+if __name__ == '__main__':
+    main()
