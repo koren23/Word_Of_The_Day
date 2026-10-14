@@ -37,11 +37,13 @@ void main() {
     for (final w in words) {
       expect(w.rarity, inInclusiveRange(1, 5), reason: w.word);
       expect(w.entries.any((e) => e.english.isNotEmpty), isTrue, reason: w.word);
-      expect(w.entries.any((e) => e.senses.any((s) => s.examples.isNotEmpty)),
-          isTrue,
-          reason: w.word);
       for (final e in w.entries) {
         expect(e.senses, isNotEmpty, reason: w.word);
+        for (final s in e.senses) {
+          // a real explanation, not just a translation or a cross-reference
+          expect(s.definition.split(' ').length, greaterThan(1), reason: w.word);
+          expect(s.examples.any((x) => !x.classical), isTrue, reason: w.word);
+        }
       }
     }
   });
@@ -68,6 +70,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(state.known, isEmpty);
     expect(state.todaysWord!.word, first.word);
+  });
+
+  testWidgets('quotes from the sources are folded away', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final word = words.firstWhere((w) => w.word == 'עבד');
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WordBody(word))));
+    expect(find.text('מהמקורות'), findsWidgets);
+    expect(find.textContaining('ויקרא כה', findRichText: true), findsNothing);
+    await tester.tap(find.text('מהמקורות').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('ויקרא כה', findRichText: true), findsOneWidget);
   });
 
   testWidgets('settings and history open', (tester) async {

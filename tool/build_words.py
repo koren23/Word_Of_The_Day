@@ -7,8 +7,10 @@ Sources:
   dump: https://dumps.wikimedia.org/hewiktionary/latest/hewiktionary-latest-pages-articles.xml.bz2
   frequency list: https://github.com/hermitdave/FrequencyWords (content/2018/he/he_full.txt)
 
-Only single words that have a definition, an example sentence and an English
-translation are kept. Every word gets a rarity 1..5 (5 = rarest) from the
+Only single words that have an English translation and at least one meaning
+with a real definition and an everyday example sentence are kept. Examples are
+marked 'k': 'm' (everyday) or 's' (quotes from the Bible, Talmud and other
+classical sources). Every word gets a rarity 1..5 (5 = rarest) from the
 frequency list, and the Hebrew/English Wikipedia titles when such pages exist.
 """
 import bz2
@@ -49,6 +51,12 @@ QUOTE_PREFIX = {
     'צטפדיה': 'ויקיפדיה',
 }
 QUOTE_OTHER = ('הדגשה', 'עיתונות', 'מאגרים', 'ציטוטון', 'ציטוט')
+# Quotes from the classical sources (Bible, Mishna, Talmud...); other examples count as everyday.
+CLASSICAL_QUOTES = ('צט', 'צטספר', 'הדגשה', 'מאגרים', 'פסוק')
+ARAMAIC = {'ליה', 'להו', 'ביה', 'מיניה', 'דלא', 'הכי', 'היכי', 'תנא', 'תניא', 'איתא', 'קא',
+           'ניהו', 'הוה', 'איכא', 'ליכא', 'אית', 'לית', 'מאי', 'נמי', 'בעי'}
+# Pages in these categories are not everyday Hebrew words (Aramaic, names, places).
+SKIP_CATEGORIES = ('ארמית', 'דמויות', 'שמות פרטיים', 'שמות משפחה', 'ערים', 'יישובים')
 TEXT_ARG_TEMPLATES = ('שם מדעי', 'יוונית', 'ערבית', 'ארמית', 'אכדית', 'לטינית', 'אנגלית')
 
 
@@ -75,6 +83,7 @@ class Line:
     def __init__(self):
         self.tags = []
         self.english = []
+        self.quotes = []
 
     def template(self, body):
         if body.strip() == '=':
@@ -92,6 +101,9 @@ class Line:
             return ''
         if name == 'ש':
             return ' '
+        if name == 'פסוק':
+            self.quotes.append(name)
+            return ''
         if name in TEXT_ARG_TEMPLATES:
             return pos[0] if pos else ''
         if name.startswith('צט') or name in QUOTE_OTHER:
@@ -99,6 +111,7 @@ class Line:
         return ''
 
     def quote(self, name, pos, named):
+        self.quotes.append(name)
         text = pos[0] if pos else named.get('תוכן', '')
         rest = [p for p in pos[1:] if p]
         if name == 'צט/תנ"ך':
@@ -153,15 +166,32 @@ def parse_example(raw):
     text = text.strip(' "”“')
     if len(re.sub(r'</?b>', '', text)) < 8 or not re.search(r'[א-ת]', text):
         return None
+    if '|' in text:  # leftovers of a template that was not parsed
+        return None
     if text.count('<b>') != text.count('</b>'):
         text = re.sub(r'</?b>', '', text)
-    return {'t': text, 's': clean_source(src)}
+    # fully vocalised text is classical; a modern sentence may point a word or two
+    vocalised = len(NIKUD.findall(text)) >= 0.4 * len(re.findall(r'[א-ת]', text))
+    classical = (vocalised or is_aramaic(text)
+                 or any(q.startswith('צט/') or q in CLASSICAL_QUOTES for q in line.quotes))
+    return {'t': text, 's': clean_source(src), 'k': 's' if classical else 'm'}
+
+
+def is_aramaic(text):
+    return len(ARAMAIC.intersection(re.findall(r'[א-ת]+', text))) >= 2
+
+
+def explains(d):
+    """False for definitions that only point elsewhere or are a single word (e.g. a translation)."""
+    plain = NIKUD.sub('', re.sub(r'\([^()]*\)', '', d)).strip(' .,;:')
+    if re.match(r'^(ראו|ר\'|צורת|כתיב|נטיית|קיצור של|שם פרטי|שם משפחה)', plain):
+        return False
+    return len(re.findall(r'[א-ת"\']+', plain)) >= 2
 
 
 def example_rank(ex):
-    """Plain modern sentences first, then modern quotes, then classical ones."""
-    plain = NIKUD.sub('', ex['t']) == ex['t']
-    return (0 if not ex['s'] and plain else 1 if plain else 2, len(ex['t']))
+    """Plain sentences before quotes, shorter first."""
+    return (1 if ex['s'] else 0, len(ex['t']))
 
 
 def param(text, key):
@@ -201,15 +231,20 @@ def parse_section(heading, body):
             line = Line()
             d = line.clean(raw[1:]).partition(SRC)[0]
             d = re.sub(r'</?b>', '', d).strip(' ;,')
+            d = re.sub(r'([,;])(?=[א-ת])', r'\1 ', d)
             english = line.english + english if not senses else english + line.english
-            cur = {'d': d, 't': list(dict.fromkeys(line.tags))[:3], 'x': []}
-            if len(d) >= 2 and re.search(r'[א-ת]', d):
+            cur = {'d': d, 't': [t for t in dict.fromkeys(line.tags) if len(t) > 1][:3], 'x': []}
+            if explains(d):
                 senses.append(cur)
             else:
                 cur = None
     for s in senses:
-        s['x'] = sorted([e for e in s['x'] if len(e['t']) <= MAX_EXAMPLE_LEN] or s['x'][:1],
-                        key=example_rank)[:MAX_EXAMPLES]
+        short = sorted((e for e in s['x'] if len(e['t']) <= MAX_EXAMPLE_LEN), key=example_rank)
+        s['x'] = ([e for e in short if e['k'] == 'm'][:MAX_EXAMPLES]
+                  + [e for e in short if e['k'] == 's'][:MAX_EXAMPLES])
+    # every meaning shown must come with an everyday sentence
+    senses = [s for s in senses
+              if any(e['k'] == 'm' and len(re.findall(r'[א-ת]+', e['t'])) >= 3 for e in s['x'])]
     if not senses:
         return None
     en = []
@@ -222,6 +257,9 @@ def parse_section(heading, body):
 
 def parse_page(title, text):
     if not HEB_WORD.match(title):
+        return None
+    cats = re.findall(r'\[\[\s*קטגוריה\s*:([^\]|]*)', text)
+    if any(k in c for c in cats for k in SKIP_CATEGORIES):
         return None
     parts = re.split(r'^==\s*([^=\n][^\n]*?)\s*==\s*$', text, flags=re.M)
     entries = []

@@ -78,6 +78,33 @@ class _EntryCard extends StatelessWidget {
 
   const _EntryCard(this.entry, this.rarity);
 
+  /// The everyday sentences, or the quotes from the sources.
+  List<Widget> _examples(BuildContext context, {required bool classical}) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final numbered = entry.senses.length > 1;
+    return [
+      for (final (i, s) in entry.senses.indexed)
+        for (final x in s.examples.where((x) => x.classical == classical))
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text.rich(
+              TextSpan(children: [
+                if (numbered) TextSpan(text: '${i + 1}. '),
+                ..._boldSpans(x.text, scheme.primary),
+                if (x.source.isNotEmpty)
+                  TextSpan(
+                    text: '  (${x.source})',
+                    style: TextStyle(fontSize: 13, color: scheme.outline),
+                  ),
+              ]),
+              style: theme.textTheme.bodyLarge
+                  ?.copyWith(fontStyle: FontStyle.italic),
+            ),
+          ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -129,31 +156,25 @@ class _EntryCard extends StatelessWidget {
                 ),
               ),
             ],
-            if (entry.senses.any((s) => s.examples.isNotEmpty)) ...[
+            if (entry.senses.any((s) => s.examples.any((x) => !x.classical))) ...[
               const SizedBox(height: 16),
               const _Label('שימוש במשפט'),
-              for (final (i, s) in entry.senses.indexed)
-                for (final x in s.examples)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text.rich(
-                      TextSpan(children: [
-                        if (numbered) TextSpan(text: '${i + 1}. '),
-                        ..._boldSpans(x.text, scheme.primary),
-                        if (x.source.isNotEmpty)
-                          TextSpan(
-                            text: '  (${x.source})',
-                            style:
-                                TextStyle(fontSize: 13, color: scheme.outline),
-                          ),
-                      ]),
-                      style: theme.textTheme.bodyLarge
-                          ?.copyWith(fontStyle: FontStyle.italic),
-                    ),
-                  ),
+              ..._examples(context, classical: false),
             ],
-            if (entry.english.isNotEmpty) ...[
+            if (entry.senses.any((s) => s.examples.any((x) => x.classical)))
+              Theme(
+                data: theme.copyWith(dividerColor: Colors.transparent),
+                child: ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  childrenPadding: EdgeInsets.zero,
+                  expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                  title: const _Label('מהמקורות'),
+                  children: _examples(context, classical: true),
+                ),
+              )
+            else
               const SizedBox(height: 16),
+            if (entry.english.isNotEmpty) ...[
               const _Label('תרגום לאנגלית'),
               const SizedBox(height: 6),
               SizedBox(

@@ -3,10 +3,15 @@ class Example {
   final String text;
   final String source;
 
-  const Example(this.text, this.source);
+  /// A quote from the Bible, the Talmud or another classical source, rather
+  /// than an everyday sentence.
+  final bool classical;
 
-  factory Example.fromJson(Map<String, dynamic> j) =>
-      Example(j['t'] as String, (j['s'] ?? '') as String);
+  const Example(this.text, this.source, {this.classical = false});
+
+  factory Example.fromJson(Map<String, dynamic> j) => Example(
+      j['t'] as String, (j['s'] ?? '') as String,
+      classical: j['k'] == 's');
 }
 
 class Sense {
