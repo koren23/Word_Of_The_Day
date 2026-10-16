@@ -6,7 +6,7 @@ the English translation, where the word comes from, its root and other words
 from the same root, and links to the Hebrew/English Wikipedia articles.
 
 - Rare words are picked more often (weights in `AppState.rarityWeights`).
-- "המילה הזאת כבר מוכרת לי" blocks a word for good; other words may come back
+- "סמן מילה זו כמוכרת" blocks a word for good; other words may come back
   after `AppState.repeatGapDays` days.
 - Notifications are scheduled `AppState.daysAhead` days ahead and are renewed
   every time the app is opened.

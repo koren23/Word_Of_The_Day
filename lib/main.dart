@@ -176,7 +176,7 @@ class WordBody extends StatelessWidget {
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: FilledButton.tonalIcon(
                 icon: const Icon(Icons.check),
-                label: const Text('המילה הזאת כבר מוכרת לי'),
+                label: const Text('סמן מילה זו כמוכרת'),
                 onPressed: onKnown,
               ),
             ),

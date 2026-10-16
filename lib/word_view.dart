@@ -187,7 +187,9 @@ class _EntryCard extends StatelessWidget {
                 ),
               ),
             ],
-            if (entry.origin.isNotEmpty || entry.path.isNotEmpty) ...[
+            if (entry.origin.isNotEmpty ||
+                entry.path.isNotEmpty ||
+                entry.originEn.isNotEmpty) ...[
               const SizedBox(height: 16),
               const _Label('מקור המילה'),
               for (final (i, step) in entry.path.indexed) ...[
@@ -206,6 +208,8 @@ class _EntryCard extends StatelessWidget {
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(step,
+                      textDirection: _direction(step),
+                      textAlign: TextAlign.center,
                       style: TextStyle(color: scheme.onSecondaryContainer)),
                 ),
               ],
@@ -214,6 +218,19 @@ class _EntryCard extends StatelessWidget {
                   padding: const EdgeInsets.only(top: 6),
                   child: Text(o, style: theme.textTheme.bodyMedium),
                 ),
+              if (entry.originEn.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text('מוויקימילון האנגלי',
+                    style: theme.textTheme.labelMedium
+                        ?.copyWith(color: scheme.outline)),
+                const SizedBox(height: 4),
+                SizedBox(
+                  width: double.infinity,
+                  child: Text(entry.originEn,
+                      textDirection: TextDirection.ltr,
+                      style: theme.textTheme.bodyMedium),
+                ),
+              ],
             ],
             if (entry.root.isNotEmpty) ...[
               const SizedBox(height: 16),
@@ -254,6 +271,12 @@ class _EntryCard extends StatelessWidget {
     );
   }
 }
+
+/// Steps of a word's path may be written in English (from English Wiktionary).
+TextDirection _direction(String s) =>
+    RegExp(r'^[^֐-׿]*[A-Za-z*]').hasMatch(s)
+        ? TextDirection.ltr
+        : TextDirection.rtl;
 
 class _Label extends StatelessWidget {
   final String text;

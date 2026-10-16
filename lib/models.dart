@@ -45,6 +45,9 @@ class Entry {
   /// The stages the word went through, oldest first, when they are known.
   final List<String> path;
 
+  /// English Wiktionary's account of the word's origin, in English.
+  final String originEn;
+
   /// The root letters, e.g. 'ב־י־ן'; several roots are joined with ' / '.
   final String root;
 
@@ -55,6 +58,7 @@ class Entry {
       this.head, this.partOfSpeech, this.gender, this.senses, this.english,
       {this.origin = const [],
       this.path = const [],
+      this.originEn = '',
       this.root = '',
       this.related = const []});
 
@@ -68,6 +72,7 @@ class Entry {
         (j['en'] as List).cast<String>(),
         origin: (j['o'] as List? ?? const []).cast<String>(),
         path: (j['op'] as List? ?? const []).cast<String>(),
+        originEn: (j['oe'] ?? '') as String,
         root: (j['rt'] ?? '') as String,
         related: [
           for (final r in (j['rw'] as List? ?? const []))

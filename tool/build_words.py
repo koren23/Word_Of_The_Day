@@ -1,11 +1,13 @@
 """Builds assets/words.json from a Hebrew Wiktionary dump.
 
 Usage:
-  python -I tool/build_words.py <hewiktionary-pages-articles.xml.bz2> <he_full.txt> <wiki_cache.json> <out.json>
+  python -I tool/build_words.py <hewiktionary-pages-articles.xml.bz2> <he_full.txt> <wiki_cache.json>
+      <kaikki.org-dictionary-Hebrew.jsonl> <out.json>
 
 Sources:
   dump: https://dumps.wikimedia.org/hewiktionary/latest/hewiktionary-latest-pages-articles.xml.bz2
   frequency list: https://github.com/hermitdave/FrequencyWords (content/2018/he/he_full.txt)
+  English Wiktionary: https://kaikki.org/dictionary/Hebrew/kaikki.org-dictionary-Hebrew.jsonl
 
 Only single words that have an English translation and at least one meaning
 with a real definition and an everyday example sentence are kept. Examples are
@@ -13,9 +15,12 @@ marked 'k': 'm' (everyday) or 's' (quotes from the Bible, Talmud and other
 classical sources). Every word gets a rarity 1..5 (5 = rarest) from the
 frequency list, and the Hebrew/English Wikipedia titles when such pages exist.
 Entries may also have 'o' (origin paragraphs from the גיזרון section), 'op'
-(the stages of the word from {{גלגול}}), 'rt' (the root, e.g. 'ב־י־ן') and
-'rw' (up to MAX_RELATED [word, short meaning] pairs from the same root, most
-common first).
+(the stages of the word, oldest first, from {{גלגול}} or else from English
+Wiktionary), 'oe' (English Wiktionary's etymology, in English), 'rt' (the root,
+e.g. 'ב־י־ן') and 'rw' (up to MAX_RELATED [word, short meaning] pairs from the
+same root, most common first). A word of the same root is listed only when its
+meaning is still connected (see add_related), which needs
+`pip install sentence-transformers`.
 """
 import bz2
 import collections
@@ -25,6 +30,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -38,10 +44,28 @@ MAX_SECTIONS = 3
 MAX_SENSES = 4
 MAX_EXAMPLES = 2
 MAX_EXAMPLE_LEN = 320
-MAX_ORIGIN = 3
-MAX_ORIGIN_LEN = 700
+MAX_ORIGIN = 6
+MAX_ORIGIN_LEN = 1200
+MAX_EN_ORIGIN_LEN = 1200
 MAX_RELATED = 8
 MAX_GLOSS = 45
+SIM_MODEL = 'sentence-transformers/paraphrase-multilingual-mpnet-base-v2'
+SIM_KEEP = 0.42  # likeness of meaning enough on its own
+SIM_WITH_LINK = 0.3  # enough when one word links to or mentions the other
+SIM_WITH_USE = 0.1  # enough when one word is used to define the other
+EN_PATH_TEMPLATES = {'inh', 'inh+', 'der', 'der+', 'bor', 'bor+', 'lbor', 'slbor', 'ubor',
+                     'learned borrowing', 'calque', 'clq'}
+# English words that say nothing about a meaning
+EN_STOP = set('''the and for with from into onto that this which who whom what one ones someone
+something somebody anything thing things person people act action state quality being make
+made making get give take put have has having not non all any some other another its his her
+their they them used use using also very more most much many way part kind type form sort
+place time manner process result condition being become cause caused relating related pertaining
+especially usually often certain specific general particular something someone etc see also
+literally figuratively plural singular verb noun adjective adverb abbreviation alternative
+spelling form of to be is are was were by on in at as or an a up out off over under about
+young old new good bad great small large big little long short high low self himself herself
+itself oneself themselves'''.split())
 
 NIKUD = re.compile(r'[֑-ׇ]')
 HEB_WORD = re.compile(r'^[א-ת]{2,}$')
@@ -316,14 +340,16 @@ def parse_roots(body):
 
 
 def gloss(body):
-    """The first definition of a section, shortened, to explain a related word."""
+    """The first definition of a section, to explain a related word."""
     for raw in body.split('\n'):
         if re.match(r'^#(?![:*#])', raw):
             d = re.sub(r'</?b>', '', Line().clean(raw[1:]).partition(SRC)[0]).strip(' ;,.')
-            if not explains(d):
-                return ''
-            return d if len(d) <= MAX_GLOSS else d[:d.rfind(' ', 0, MAX_GLOSS)].rstrip(' ,;') + '…'
+            return d if explains(d) else ''
     return ''
+
+
+def shorten(d):
+    return d if len(d) <= MAX_GLOSS else d[:d.rfind(' ', 0, MAX_GLOSS)].rstrip(' ,;') + '…'
 
 
 def sections(text):
@@ -403,36 +429,186 @@ def parse_section(heading, body):
     return entry
 
 
-def root_index(pages):
-    """root key -> [(title, head, gloss)] for every word in the dictionary."""
-    index = collections.defaultdict(list)
+def en_stems(texts):
+    """Rough stems of the meaningful English words in some glosses, to compare meanings."""
+    stems = set()
+    for t in texts:
+        for w in re.findall(r'[a-z]{3,}', t.lower()):
+            if w in EN_STOP:
+                continue
+            w = re.sub(r'(?:ings?|ed|es|s|ions?|ness|ly|ity|ment|ance|ence|er|ive|ful|al)$', '', w)
+            if len(w) >= 3:
+                stems.add(w[:6])
+    return stems - EN_STOP
+
+
+def links(body):
+    """The words a section links to, without nikud."""
+    return {NIKUD.sub('', x).strip() for x in re.findall(r'\[\[([^\]|#]+)', body) if ':' not in x}
+
+
+class Meaning:
+    """What tells whether two words of a root still share their meaning."""
+
+    def __init__(self, links=(), en=(), roots=()):
+        self.links = set(links)  # Hebrew words the entry links to or mentions
+        self.en = set(en)  # stems of its English translations
+        self.roots = set(roots)  # roots English Wiktionary gives it, as letter keys
+
+    def add(self, other):
+        self.links |= other.links
+        self.en |= other.en
+        self.roots |= other.roots
+
+
+def root_index(pages, enwikt):
+    """root key -> [(title, head, gloss)] for every word in the dictionary, and the
+    Meaning of every (title, head)."""
+    index, meanings = collections.defaultdict(list), {}
     for title, text in pages:
         if not HEB_WORD.match(title) or skipped(text):
             continue
         for heading, body in sections(text):
             head = re.sub(r'</?b>', '', Line().clean(heading))
-            g = gloss(body)
+            roots = parse_roots(body)
+            g = gloss(body) if roots else ''
             if not g or not HEB_WORD.match(NIKUD.sub('', head).replace('־', '')):
                 continue
-            for _, key in parse_roots(body):
+            line = Line()
+            line.clean(body)
+            m = Meaning(links(body), en_stems(line.english))
+            for info in enwikt.lookup(head, title):
+                m.add(info.meaning)
+            meanings[title, head] = m
+            for _, key in roots:
                 index[key].append((title, head, g))
-    return index
+    return index, meanings
 
 
-def related(entry, title, index, freq):
-    """Other words from the same root, the more common first."""
-    keys = entry.pop('_rk', [])
-    found = {}
-    for key in keys:
-        # a root without a homonym letter matches all its homonyms, and the other way round
-        letters = key.split('/')[0]
-        for k in (key, letters) if '/' in key else [k for k in index if k.split('/')[0] == letters]:
-            for t, h, g in index.get(k, []):
-                if t != title and t not in found:
-                    found[t] = (h, g)
-    best = sorted(found, key=lambda t: -freq.get(t, 0))[:MAX_RELATED]
-    if best:
-        entry['rw'] = [list(found[t]) for t in best]
+def add_related(words, index, meanings, freq):
+    """Gives every entry the other words of its root whose meaning is still connected,
+    the more common first.
+
+    A multilingual sentence model compares the entry's definitions with the other word's
+    first definition; a weaker likeness is enough when one word links to or mentions the
+    other, and less still when one is used to define the other."""
+    from sentence_transformers import SentenceTransformer  # pip install sentence-transformers
+
+    todo = []  # (entry, text, [(title, head, definition, evidence)])
+    for w in words:
+        title = w['w']
+        for entry in w['e']:
+            me = meanings.get((title, entry['h']), Meaning())
+            found = {}
+            for key in entry.pop('_rk', []):
+                # a root without a homonym letter matches all its homonyms, and the other way round
+                letters = key.split('/')[0]
+                for k in (key, letters) if '/' in key else [k for k in index if k.split('/')[0] == letters]:
+                    for t, h, d in index.get(k, []):
+                        if t == title or t in found:
+                            continue
+                        other = meanings[t, h]
+                        if other.roots and letters not in other.roots:
+                            continue  # English Wiktionary puts it under another root
+                        found[t] = (t, h, d, t in me.links or title in other.links)
+            if found:
+                defs = ' ; '.join(s['d'] for s in entry['s'])
+                found = {t: (t, h, d, 2 if uses(defs, t) or uses(d, title) else ev)
+                         for t, (_, h, d, ev) in found.items()}
+                text = entry['h'] + ': ' + defs
+                todo.append((entry, text, list(found.values())))
+    texts = sorted({x[1] for x in todo} | {h + ': ' + d for x in todo for _, h, d, _ in x[2]})
+    print('comparing meanings of', len(texts), 'definitions')
+    model = SentenceTransformer(SIM_MODEL)
+    vectors = dict(zip(texts, model.encode(texts, batch_size=64, normalize_embeddings=True)))
+    for entry, text, found in todo:
+        keep = []
+        for t, h, d, evidence in found:
+            sim = float(vectors[text] @ vectors[h + ': ' + d])
+            if sim >= (SIM_KEEP, SIM_WITH_LINK, SIM_WITH_USE)[evidence]:
+                keep.append((t, h, d))
+        keep.sort(key=lambda x: -freq.get(x[0], 0))
+        if keep:
+            entry['rw'] = [[h, shorten(d)] for _, h, d in keep[:MAX_RELATED]]
+
+
+def uses(text, word):
+    """Whether a definition uses a word, maybe after a prefix like ה, ב, ל, ו or ש."""
+    return any(re.sub('^[הבלומשכ]{1,2}', '', w) == word or w == word
+               for w in re.findall('[א-ת]+', NIKUD.sub('', text)))
+
+
+def vowel_key(s):
+    """A vocalized word without cantillation and meteg, its marks in a fixed order."""
+    return unicodedata.normalize('NFC', re.sub(r'[֑-ֽ֯׀׃]', '', s)).strip()
+
+
+class EnInfo:
+    def __init__(self, ety, path, meaning):
+        self.ety = ety
+        self.path = path
+        self.meaning = meaning
+
+
+class EnWiktionary:
+    """The Hebrew entries of English Wiktionary, as extracted by kaikki.org."""
+
+    def __init__(self, path):
+        self.voc = collections.defaultdict(list)
+        self.plain = collections.defaultdict(list)
+        with open(path, encoding='utf-8') as f:
+            for raw in f:
+                d = json.loads(raw)
+                if d.get('lang_code') != 'he':
+                    continue
+                canon = next((x['form'] for x in d.get('forms', []) if 'canonical' in x.get('tags', [])),
+                             d['word'])
+                info = self.parse(d)
+                self.voc[vowel_key(canon)].append(info)
+                self.plain[NIKUD.sub('', d['word'])].append(info)
+
+    @staticmethod
+    def parse(d):
+        templates = d.get('etymology_templates', [])
+        roots, path = set(), []
+        for t in templates:
+            if t['name'] in ('he-rootbox', 'he-root'):
+                letters = re.findall(r'[א-ת]', ' '.join(v for k, v in t['args'].items() if k.isdigit()))
+                if 3 <= len(letters) <= 4:
+                    roots.add(''.join(letters).translate(FINALS))
+            elif t['name'] in EN_PATH_TEMPLATES and t.get('expansion'):
+                step = re.sub(r'^(?:\w+ )*?(?:borrowed|inherited|derived|calque of|from)\s+(?:from\s+)?', '',
+                              t['expansion'].strip()).strip()
+                if step and step not in path:
+                    path.append(step)
+        glosses = [g for s in d.get('senses', []) for g in s.get('glosses', [])]
+        mentioned = ' '.join([d.get('etymology_text', '')] + glosses
+                             + [x.get('word', '') for k in ('derived', 'related') for x in d.get(k, [])]
+                             + [v for t in templates for v in t['args'].values()])
+        ety = re.sub(r'\s+', ' ', d.get('etymology_text', '')).strip()
+        if len(ety) > MAX_EN_ORIGIN_LEN:
+            ety = ety[:ety.rfind('. ', 0, MAX_EN_ORIGIN_LEN) + 1]
+        meaning = Meaning({NIKUD.sub('', w) for w in re.findall(r'[א-ת֑-ׇ]{2,}', mentioned)},
+                          en_stems(glosses), roots)
+        return EnInfo(ety, path[::-1], meaning)
+
+    def lookup(self, head, title):
+        """The entries for a word, by its vocalized form, or by its spelling when all agree."""
+        found = self.voc.get(vowel_key(head))
+        if found:
+            return found
+        found = self.plain.get(title, [])
+        return found if len({(i.ety, frozenset(i.meaning.roots)) for i in found}) == 1 else []
+
+
+def add_en_origin(entry, title, enwikt):
+    infos = enwikt.lookup(entry['h'], title)
+    ety = next((i.ety for i in infos if i.ety), '')
+    if ety:
+        entry['oe'] = ety
+    path = next((i.path for i in infos if i.path), [])
+    if path and 'op' not in entry:
+        entry['op'] = path + [entry['h']]
 
 
 def parse_page(title, text):
@@ -513,7 +689,7 @@ def wiki_lookup(lang, titles, cache, cache_path, langlink=None):
 
 
 def main():
-    dump, freq_path, cache_path, out = sys.argv[1:5]
+    dump, freq_path, cache_path, kaikki, out = sys.argv[1:6]
     freq = {}
     with open(freq_path, encoding='utf-8') as f:
         for line in f:
@@ -523,12 +699,17 @@ def main():
     pages = list(read_pages(dump))
     words = [w for w in (parse_page(t, x) for t, x in pages) if w]
     print('words:', len(words))
-    index = root_index(pages)
+    enwikt = EnWiktionary(kaikki)
+    index, meanings = root_index(pages, enwikt)
+    add_related(words, index, meanings, freq)
     for w in words:
         for e in w['e']:
-            related(e, w['w'], index, freq)
+            add_en_origin(e, w['w'], enwikt)
     print('with root:', sum(any('rt' in e for e in w['e']) for w in words),
           'with related words:', sum(any('rw' in e for e in w['e']) for w in words))
+    print('with origin:', sum(any('o' in e or 'oe' in e for e in w['e']) for w in words),
+          'with English origin:', sum(any('oe' in e for e in w['e']) for w in words),
+          'with path:', sum(any('op' in e for e in w['e']) for w in words))
 
     cache = {}
     if os.path.exists(cache_path):

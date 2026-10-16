@@ -58,7 +58,7 @@ void main() {
     expect(find.text('שימוש במשפט'), findsWidgets);
     expect(find.text('תרגום לאנגלית'), findsWidgets);
 
-    final known = find.text('המילה הזאת כבר מוכרת לי');
+    final known = find.text('סמן מילה זו כמוכרת');
     await tester.scrollUntilVisible(known, 300,
         scrollable: find.byType(Scrollable).first);
     await tester.tap(known);
@@ -94,6 +94,17 @@ void main() {
     expect(origin, findsOneWidget);
     expect(find.textContaining('trahere'), findsOneWidget);
     expect(find.byIcon(Icons.arrow_downward), findsWidgets);
+  });
+
+  testWidgets('shows English Wiktionary\'s origin of the word', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final word = words.firstWhere((w) => w.word == 'נהר');
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WordBody(word))));
+    final label = find.text('מוויקימילון האנגלי').first;
+    await tester.scrollUntilVisible(label, 300,
+        scrollable: find.byType(Scrollable).first);
+    expect(label, findsWidgets);
+    expect(find.textContaining('Proto-Semitic'), findsWidgets);
   });
 
   testWidgets('shows the root and words from the same root', (tester) async {
