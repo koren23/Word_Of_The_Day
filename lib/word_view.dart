@@ -215,6 +215,39 @@ class _EntryCard extends StatelessWidget {
                   child: Text(o, style: theme.textTheme.bodyMedium),
                 ),
             ],
+            if (entry.root.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              const _Label('שורש'),
+              const SizedBox(height: 6),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: scheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(entry.root,
+                      style: theme.textTheme.titleMedium
+                          ?.copyWith(color: scheme.onSecondaryContainer)),
+                ),
+              ),
+            ],
+            if (entry.related.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              const _Label('מילים מאותו שורש'),
+              for (final (word, meaning) in entry.related)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text.rich(TextSpan(children: [
+                    TextSpan(
+                        text: word,
+                        style: const TextStyle(fontWeight: FontWeight.bold)),
+                    if (meaning.isNotEmpty) TextSpan(text: ' — $meaning'),
+                  ]), style: theme.textTheme.bodyMedium),
+                ),
+            ],
           ],
         ),
       ),

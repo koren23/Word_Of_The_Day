@@ -2,7 +2,8 @@
 
 Android app (Flutter) that sends a daily notification with a Hebrew word, at a
 time set in the settings. Opening it shows the definition, example sentences,
-the English translation and links to the Hebrew/English Wikipedia articles.
+the English translation, where the word comes from, its root and other words
+from the same root, and links to the Hebrew/English Wikipedia articles.
 
 - Rare words are picked more often (weights in `AppState.rarityWeights`).
 - "המילה הזאת כבר מוכרת לי" blocks a word for good; other words may come back

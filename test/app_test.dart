@@ -96,6 +96,17 @@ void main() {
     expect(find.byIcon(Icons.arrow_downward), findsWidgets);
   });
 
+  testWidgets('shows the root and words from the same root', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final word = words.firstWhere((w) => w.word == 'הבנה');
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WordBody(word))));
+    final related = find.text('מילים מאותו שורש');
+    await tester.scrollUntilVisible(related, 300,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('ב־י־ן'), findsOneWidget);
+    expect(find.textContaining('נָבוֹן', findRichText: true), findsOneWidget);
+  });
+
   testWidgets('settings and history open', (tester) async {
     final state = await pumpApp(tester);
     await state.markKnown(state.todaysWord!.word);

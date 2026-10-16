@@ -45,9 +45,18 @@ class Entry {
   /// The stages the word went through, oldest first, when they are known.
   final List<String> path;
 
+  /// The root letters, e.g. 'ב־י־ן'; several roots are joined with ' / '.
+  final String root;
+
+  /// Other words from the same root, as (word, short meaning).
+  final List<(String, String)> related;
+
   const Entry(
       this.head, this.partOfSpeech, this.gender, this.senses, this.english,
-      {this.origin = const [], this.path = const []});
+      {this.origin = const [],
+      this.path = const [],
+      this.root = '',
+      this.related = const []});
 
   factory Entry.fromJson(Map<String, dynamic> j) => Entry(
         j['h'] as String,
@@ -59,6 +68,11 @@ class Entry {
         (j['en'] as List).cast<String>(),
         origin: (j['o'] as List? ?? const []).cast<String>(),
         path: (j['op'] as List? ?? const []).cast<String>(),
+        root: (j['rt'] ?? '') as String,
+        related: [
+          for (final r in (j['rw'] as List? ?? const []))
+            (r[0] as String, r[1] as String)
+        ],
       );
 }
 

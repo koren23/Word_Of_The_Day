@@ -12,8 +12,13 @@ with a real definition and an everyday example sentence are kept. Examples are
 marked 'k': 'm' (everyday) or 's' (quotes from the Bible, Talmud and other
 classical sources). Every word gets a rarity 1..5 (5 = rarest) from the
 frequency list, and the Hebrew/English Wikipedia titles when such pages exist.
+Entries may also have 'o' (origin paragraphs from the גיזרון section), 'op'
+(the stages of the word from {{גלגול}}), 'rt' (the root, e.g. 'ב־י־ן') and
+'rw' (up to MAX_RELATED [word, short meaning] pairs from the same root, most
+common first).
 """
 import bz2
+import collections
 import io
 import json
 import os
@@ -35,6 +40,8 @@ MAX_EXAMPLES = 2
 MAX_EXAMPLE_LEN = 320
 MAX_ORIGIN = 3
 MAX_ORIGIN_LEN = 700
+MAX_RELATED = 8
+MAX_GLOSS = 45
 
 NIKUD = re.compile(r'[֑-ׇ]')
 HEB_WORD = re.compile(r'^[א-ת]{2,}$')
@@ -270,6 +277,65 @@ def param(text, key):
     return m.group(1).strip() if m else ''
 
 
+FINALS = str.maketrans('ךםןףץ', 'כמנפצ')
+
+
+def parse_roots(body):
+    """The roots in the grammar box, as (shown as, key) pairs: ('ל־ח־ם', 'לחמ/ג').
+
+    The key holds the homonym letter of roots that have several meanings (שרש3|ל|ח|ם|ג)."""
+    m = re.search(r'\|\s*שורש(?:\s+וגזרה)?\s*=([^\n]*)', body)  # verbs: שורש וגזרה
+    if not m:
+        return []
+    v = re.sub(r'<!--.*?-->', '', NIKUD.sub('', m.group(1)))
+    found = []  # (letters, homonym)
+    for t in re.finditer(r'\{\{\s*שרש(\d?)\s*\|([^{}]*)\}\}', v):
+        args = [a.strip() for a in t.group(2).split('|') if '=' not in a]
+        if t.group(1) in ('3', '4'):
+            n = int(t.group(1))
+            letters = args[:n]
+            if letters and ' ' in letters[-1]:  # שרש3|ר|ו|ח ב
+                letters[-1], _, extra = letters[-1].partition(' ')
+                args = letters + [extra.strip()]
+            found.append((letters, args[n] if len(args) > n else ''))
+        elif args:
+            root, _, homonym = args[0].partition(' ')
+            found.append((list(root), homonym.strip()))
+    if not found:
+        for t in re.finditer(r'([א-ת](?:\s*[־\-]\s*[א-ת]){2,3})(?:\s*<small>\s*([א-ת])\s*</small>)?', v):
+            found.append((re.findall(r'[א-ת]', t.group(1)), t.group(2) or ''))
+    roots = []
+    for letters, homonym in found:
+        if 3 <= len(letters) <= 4 and all(re.fullmatch(r'[א-ת]', l) for l in letters):
+            key = ''.join(letters).translate(FINALS)
+            if re.fullmatch(r'[א-י]', homonym):
+                key += '/' + homonym
+            if key not in [k for _, k in roots]:
+                roots.append(('־'.join(letters), key))
+    return roots
+
+
+def gloss(body):
+    """The first definition of a section, shortened, to explain a related word."""
+    for raw in body.split('\n'):
+        if re.match(r'^#(?![:*#])', raw):
+            d = re.sub(r'</?b>', '', Line().clean(raw[1:]).partition(SRC)[0]).strip(' ;,.')
+            if not explains(d):
+                return ''
+            return d if len(d) <= MAX_GLOSS else d[:d.rfind(' ', 0, MAX_GLOSS)].rstrip(' ,;') + '…'
+    return ''
+
+
+def sections(text):
+    parts = re.split(r'^==\s*([^=\n][^\n]*?)\s*==\s*$', text, flags=re.M)
+    return [(parts[i], parts[i + 1]) for i in range(1, len(parts) - 1, 2)]
+
+
+def skipped(text):
+    cats = re.findall(r'\[\[\s*קטגוריה\s*:([^\]|]*)', text)
+    return any(k in c for c in cats for k in SKIP_CATEGORIES)
+
+
 def parse_section(heading, body):
     head = Line().clean(heading)
     head = re.sub(r'</?b>', '', head)
@@ -330,19 +396,51 @@ def parse_section(heading, body):
         entry['o'] = origin
     if len(path) > 1:
         entry['op'] = path
+    roots = parse_roots(body)
+    if roots:
+        entry['rt'] = ' / '.join(r for r, _ in roots)
+        entry['_rk'] = [k for _, k in roots]
     return entry
 
 
+def root_index(pages):
+    """root key -> [(title, head, gloss)] for every word in the dictionary."""
+    index = collections.defaultdict(list)
+    for title, text in pages:
+        if not HEB_WORD.match(title) or skipped(text):
+            continue
+        for heading, body in sections(text):
+            head = re.sub(r'</?b>', '', Line().clean(heading))
+            g = gloss(body)
+            if not g or not HEB_WORD.match(NIKUD.sub('', head).replace('־', '')):
+                continue
+            for _, key in parse_roots(body):
+                index[key].append((title, head, g))
+    return index
+
+
+def related(entry, title, index, freq):
+    """Other words from the same root, the more common first."""
+    keys = entry.pop('_rk', [])
+    found = {}
+    for key in keys:
+        # a root without a homonym letter matches all its homonyms, and the other way round
+        letters = key.split('/')[0]
+        for k in (key, letters) if '/' in key else [k for k in index if k.split('/')[0] == letters]:
+            for t, h, g in index.get(k, []):
+                if t != title and t not in found:
+                    found[t] = (h, g)
+    best = sorted(found, key=lambda t: -freq.get(t, 0))[:MAX_RELATED]
+    if best:
+        entry['rw'] = [list(found[t]) for t in best]
+
+
 def parse_page(title, text):
-    if not HEB_WORD.match(title):
+    if not HEB_WORD.match(title) or skipped(text):
         return None
-    cats = re.findall(r'\[\[\s*קטגוריה\s*:([^\]|]*)', text)
-    if any(k in c for c in cats for k in SKIP_CATEGORIES):
-        return None
-    parts = re.split(r'^==\s*([^=\n][^\n]*?)\s*==\s*$', text, flags=re.M)
     entries = []
-    for i in range(1, len(parts) - 1, 2):
-        e = parse_section(parts[i], parts[i + 1])
+    for heading, body in sections(text):
+        e = parse_section(heading, body)
         if e:
             entries.append(e)
     entries = entries[:MAX_SECTIONS]
@@ -422,8 +520,15 @@ def main():
             w, _, c = line.rstrip('\n').rpartition(' ')
             freq[w] = int(c)
 
-    words = [w for w in (parse_page(t, x) for t, x in read_pages(dump)) if w]
+    pages = list(read_pages(dump))
+    words = [w for w in (parse_page(t, x) for t, x in pages) if w]
     print('words:', len(words))
+    index = root_index(pages)
+    for w in words:
+        for e in w['e']:
+            related(e, w['w'], index, freq)
+    print('with root:', sum(any('rt' in e for e in w['e']) for w in words),
+          'with related words:', sum(any('rw' in e for e in w['e']) for w in words))
 
     cache = {}
     if os.path.exists(cache_path):
