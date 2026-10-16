@@ -39,8 +39,15 @@ class Entry {
   final List<Sense> senses;
   final List<String> english;
 
+  /// Where the word comes from, one paragraph per item.
+  final List<String> origin;
+
+  /// The stages the word went through, oldest first, when they are known.
+  final List<String> path;
+
   const Entry(
-      this.head, this.partOfSpeech, this.gender, this.senses, this.english);
+      this.head, this.partOfSpeech, this.gender, this.senses, this.english,
+      {this.origin = const [], this.path = const []});
 
   factory Entry.fromJson(Map<String, dynamic> j) => Entry(
         j['h'] as String,
@@ -50,6 +57,8 @@ class Entry {
             .map((e) => Sense.fromJson(e as Map<String, dynamic>))
             .toList(),
         (j['en'] as List).cast<String>(),
+        origin: (j['o'] as List? ?? const []).cast<String>(),
+        path: (j['op'] as List? ?? const []).cast<String>(),
       );
 }
 

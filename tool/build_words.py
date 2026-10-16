@@ -33,6 +33,8 @@ MAX_SECTIONS = 3
 MAX_SENSES = 4
 MAX_EXAMPLES = 2
 MAX_EXAMPLE_LEN = 320
+MAX_ORIGIN = 3
+MAX_ORIGIN_LEN = 700
 
 NIKUD = re.compile(r'[֑-ׇ]')
 HEB_WORD = re.compile(r'^[א-ת]{2,}$')
@@ -148,6 +150,75 @@ class Line:
         return re.sub(r'\s+', ' ', s).strip()
 
 
+class OriginLine(Line):
+    """Cleans a line of the etymology (גיזרון) section."""
+
+    def __init__(self):
+        super().__init__()
+        self.path = []
+
+    def template(self, body):
+        name, pos, named = split_args(body)
+        if name == 'גלגול':
+            # the stages a word went through, oldest first: א=..., ב=..., ...
+            self.path += [named[k] for k in sorted(named) if re.match(r'^[א-י]$', k) and named[k]]
+            return ''
+        if name in ('יוונית', 'ערבית'):
+            return pos[0] + (' (%s)' % pos[1] if len(pos) > 1 and pos[1] else '') if pos else ''
+        if name in ('אכדית', 'סורית'):
+            return pos[-1] if pos else ''
+        if name in ('יוניקוד', 'תעתיק', 'משמאל לימין', 'שורש'):
+            return pos[0] if pos else ''
+        if name.startswith('שרש'):
+            return '־'.join(p for p in pos if p)
+        if name == 'לועזית':
+            return 'מ%s:' % pos[0] if pos else ''
+        if name == 'תרגום שאילה':
+            return 'תרגום שאילה מ%s:' % pos[0] if pos else 'תרגום שאילה'
+        if name == 'חידוש':
+            return 'חידוש של %s.' % pos[0] if pos else ''
+        if name == 'משקל':
+            return 'במשקל %s' % pos[0] if pos else ''
+        if name == 'תנ"ך' and len(pos) >= 3:
+            return '(%s %s, %s)' % tuple(pos[:3])
+        return super().template(body)
+
+
+def parse_origin(body):
+    """The etymology as up to MAX_ORIGIN paragraphs, plus the word's path when it is given."""
+    items, path = [], []
+    for raw in re.split(r'\n(?=[#*:])', body.strip()):
+        line = OriginLine()
+        s = line.clean(raw.lstrip('#*: ').replace('<---', '←'))
+        s = re.sub(r'\s*' + SRC + r'\s*([^' + SRC + r']*)', lambda m: ' (%s)' % m.group(1) if m.group(1) else '', s)
+        s = re.sub(r'</?b>', '', s).strip(' ,;')
+        # sentences that point at other parts of the page ("בפסוק לעיל") or list terminology dictionaries
+        s = ' '.join(x for x in re.split(r'(?<=[.!?])\s+', s)
+                     if not re.search(r'לעיל|להלן|קישור|עיינו|ראו |מונחי ', x))
+        path += [line.clean(p) for p in line.path]
+        if line.tags and s:
+            s = '(%s) %s' % (', '.join(dict.fromkeys(line.tags)), s)
+        if not s:
+            continue
+        if re.match(r'^[#*:]{2}', raw) and items:
+            items[-1].append(s)  # a sub-item belongs to the item above it
+        else:
+            items.append([s])
+    paragraphs = []
+    for first, *subs in items:
+        if len(first) > MAX_ORIGIN_LEN:
+            continue  # a long linguistic discussion
+        text = first
+        for sub in subs:
+            if len(text) + len(sub) > MAX_ORIGIN_LEN:
+                break
+            text += '\n• ' + sub
+        # "מיוונית." alone tells nothing, nor does a list header without its list
+        if len(re.findall(r'\w+', text)) >= 3 and not text.endswith(':'):
+            paragraphs.append(text)
+    return paragraphs[:MAX_ORIGIN], path
+
+
 def clean_source(s):
     s = re.sub(r'</?b>', '', s).strip(' ()–-,')
     return s if 1 < len(s) <= 90 else ''
@@ -213,12 +284,14 @@ def parse_section(heading, body):
     if not re.match(r'^[א-ת ,/]{0,20}$', gender):
         gender = ''
     parts = re.split(r'^===\s*(.*?)\s*===\s*$', body, flags=re.M)
-    english, senses = [], []
+    english, senses, origin, path = [], [], [], []
     for i in range(1, len(parts) - 1, 2):
         if parts[i].startswith('תרגום'):
             line = Line()
             line.clean(parts[i + 1])
             english += line.english
+        elif parts[i] == 'גיזרון':
+            origin, path = parse_origin(parts[i + 1])
     cur = None
     for raw in parts[0].split('\n'):
         raw = raw.strip()
@@ -252,7 +325,12 @@ def parse_section(heading, body):
         e = re.sub(r'\s+', ' ', re.sub(r'</?b>|[\[\]]', '', e)).strip()
         if e and re.match(r"^[A-Za-z][A-Za-z '\-().,/]*$", e) and e.lower() not in [x.lower() for x in en]:
             en.append(e)
-    return {'h': head, 'p': pos, 'g': gender, 's': senses[:MAX_SENSES], 'en': en[:6]}
+    entry = {'h': head, 'p': pos, 'g': gender, 's': senses[:MAX_SENSES], 'en': en[:6]}
+    if origin:
+        entry['o'] = origin
+    if len(path) > 1:
+        entry['op'] = path
+    return entry
 
 
 def parse_page(title, text):

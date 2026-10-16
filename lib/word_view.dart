@@ -187,6 +187,34 @@ class _EntryCard extends StatelessWidget {
                 ),
               ),
             ],
+            if (entry.origin.isNotEmpty || entry.path.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              const _Label('מקור המילה'),
+              for (final (i, step) in entry.path.indexed) ...[
+                if (i > 0)
+                  Center(
+                    child: Icon(Icons.arrow_downward,
+                        size: 18, color: scheme.outline),
+                  ),
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(top: 6),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: scheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(step,
+                      style: TextStyle(color: scheme.onSecondaryContainer)),
+                ),
+              ],
+              for (final o in entry.origin)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(o, style: theme.textTheme.bodyMedium),
+                ),
+            ],
           ],
         ),
       ),

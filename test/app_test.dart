@@ -39,6 +39,7 @@ void main() {
       expect(w.entries.any((e) => e.english.isNotEmpty), isTrue, reason: w.word);
       for (final e in w.entries) {
         expect(e.senses, isNotEmpty, reason: w.word);
+        expect(e.origin.every((o) => o.trim().isNotEmpty), isTrue, reason: w.word);
         for (final s in e.senses) {
           // a real explanation, not just a translation or a cross-reference
           expect(s.definition.split(' ').length, greaterThan(1), reason: w.word);
@@ -81,6 +82,18 @@ void main() {
     await tester.tap(find.text('מהמקורות').first);
     await tester.pumpAndSettle();
     expect(find.textContaining('ויקרא כה', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('shows where the word comes from', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final word = words.firstWhere((w) => w.word == 'טרקטור');
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WordBody(word))));
+    final origin = find.text('מקור המילה');
+    await tester.scrollUntilVisible(origin, 300,
+        scrollable: find.byType(Scrollable).first);
+    expect(origin, findsOneWidget);
+    expect(find.textContaining('trahere'), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_downward), findsWidgets);
   });
 
   testWidgets('settings and history open', (tester) async {
