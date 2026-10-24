@@ -37,14 +37,23 @@ class AppState extends ChangeNotifier {
   /// A word that was shown does not come back for this many days.
   static const repeatGapDays = 120;
 
-  /// Chance of a word being picked, by rarity 1..5: rare words come up more.
-  static const rarityWeights = [0, 1, 2, 4, 7, 10];
+  /// Chance of a word being picked, by rarity 1..5: the most common words
+  /// never come up, rare words come up more.
+  static const rarityWeights = [0, 0, 1, 3, 5, 7];
+
+  /// Chance of a word being picked, by register -1..3: mostly archaic and
+  /// elevated words, hardly ever loanwords.
+  static const registerWeights = [1, 5, 10, 150, 200];
+
+  /// Raised when the way words are picked changes, to re-pick planned days.
+  static const pickVersion = 2;
 
   static const _kKnown = 'known';
   static const _kAssigned = 'assigned';
   static const _kHour = 'hour';
   static const _kMinute = 'minute';
   static const _kEnabled = 'enabled';
+  static const _kPickVersion = 'pickVersion';
 
   final List<Word> words;
   final SharedPreferences prefs;
@@ -109,14 +118,18 @@ class AppState extends ChangeNotifier {
       pool = words.where((w) => !known.contains(w.word)).toList();
     }
     if (pool.isEmpty) return null;
-    final total = pool.fold<int>(0, (s, w) => s + rarityWeights[w.rarity]);
+    final total = pool.fold<int>(0, (s, w) => s + _weight(w));
+    if (total == 0) return pool[random.nextInt(pool.length)];
     var r = random.nextInt(total);
     for (final w in pool) {
-      r -= rarityWeights[w.rarity];
+      r -= _weight(w);
       if (r < 0) return w;
     }
     return pool.last;
   }
+
+  int _weight(Word w) =>
+      rarityWeights[w.rarity] * registerWeights[w.register + 1];
 
   /// Fills in words for today and the days ahead, and schedules notifications.
   Future<void> sync() async {
@@ -124,6 +137,11 @@ class AppState extends ChangeNotifier {
     final oldest =
         dateKey(DateTime(day.year, day.month, day.day - repeatGapDays));
     assigned.removeWhere((k, w) => k.compareTo(oldest) < 0);
+    if ((prefs.getInt(_kPickVersion) ?? 1) < pickVersion) {
+      final current = dateKey(day);
+      assigned.removeWhere((k, w) => k.compareTo(current) > 0);
+      await prefs.setInt(_kPickVersion, pickVersion);
+    }
     final reminders = <Reminder>[];
     for (var i = 0; i <= daysAhead; i++) {
       final d = DateTime(day.year, day.month, day.day + i);

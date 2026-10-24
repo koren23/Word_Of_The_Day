@@ -86,12 +86,16 @@ class Word {
 
   /// 1 (common) .. 5 (rare).
   final int rarity;
+
+  /// 1..3 for archaic or elevated language, 0 for a plain word, -1 for a
+  /// loanword.
+  final int register;
   final List<Entry> entries;
   final String? hebrewWikipedia;
   final String? englishWikipedia;
 
   const Word(this.word, this.rarity, this.entries,
-      {this.hebrewWikipedia, this.englishWikipedia});
+      {this.register = 0, this.hebrewWikipedia, this.englishWikipedia});
 
   factory Word.fromJson(Map<String, dynamic> j) => Word(
         j['w'] as String,
@@ -99,6 +103,7 @@ class Word {
         (j['e'] as List)
             .map((e) => Entry.fromJson(e as Map<String, dynamic>))
             .toList(),
+        register: (j['hi'] ?? 0) as int,
         hebrewWikipedia: j['he'] as String?,
         englishWikipedia: j['en'] as String?,
       );

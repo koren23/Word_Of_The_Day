@@ -13,7 +13,9 @@ Only single words that have an English translation and at least one meaning
 with a real definition and an everyday example sentence are kept. Examples are
 marked 'k': 'm' (everyday) or 's' (quotes from the Bible, Talmud and other
 classical sources). Every word gets a rarity 1..5 (5 = rarest) from the
-frequency list, and the Hebrew/English Wikipedia titles when such pages exist.
+frequency list, 'hi' (see register(): 1..3 for archaic or elevated language,
+-1 for loanwords, left out for 0), and the Hebrew/English Wikipedia titles when
+such pages exist.
 Entries may also have 'o' (origin paragraphs from the גיזרון section), 'op'
 (the stages of the word, oldest first, from {{גלגול}} or else from English
 Wiktionary), 'oe' (English Wiktionary's etymology, in English), 'rt' (the root,
@@ -90,6 +92,17 @@ ARAMAIC = {'ליה', 'להו', 'ביה', 'מיניה', 'דלא', 'הכי', 'הי
            'ניהו', 'הוה', 'איכא', 'ליכא', 'אית', 'לית', 'מאי', 'נמי', 'בעי'}
 # Pages in these categories are not everyday Hebrew words (Aramaic, names, places).
 SKIP_CATEGORIES = ('ארמית', 'דמויות', 'שמות פרטיים', 'שמות משפחה', 'ערים', 'יישובים')
+# Register of a word (see register()): tags of archaic or elevated language, of the
+# older layers of Hebrew, and of modern everyday language.
+HIGH_TAGS = {'ארכאי', 'מליצה', 'מיושן', 'לא בשימוש', 'ספרותי', 'גבוהה', 'לשון גבוהה', 'שירה', 'פיוט'}
+LAYER_TAGS = {'לשון חז"ל', 'לשון המקרא', 'המקרא', 'חז"ל', 'הביניים', 'לשון ימי הביניים'}
+MODERN_TAGS = {'עברית חדשה', 'חדשה', 'סלנג', 'עממי'}
+EN_HIGH_TAGS = {'archaic', 'dated', 'literary', 'obsolete', 'formal', 'poetic'}
+LOAN_LANGS = ('אנגלית|יוונית|לטינית|צרפתית|גרמנית|רוסית|יידיש|איטלקית|ספרדית|ערבית|טורקית|פרסית'
+              '|הולנדית|פולנית|יפנית|סינית|פורטוגזית|סנסקריט|הונגרית|לועזית|בינלאומי')
+EN_LOAN = re.compile(r'(?:Borrowed|borrowing|[Ff]rom) (?:from )?(?:English|French|German|Latin|Ancient Greek'
+                     r'|Greek|Russian|Yiddish|Italian|Spanish|Arabic|Turkish|Persian|New Latin|Medieval Latin'
+                     r'|Polish|Dutch|Japanese|Portuguese|Sanskrit)')
 TEXT_ARG_TEMPLATES = ('שם מדעי', 'יוונית', 'ערבית', 'ארמית', 'אכדית', 'לטינית', 'אנגלית')
 
 
@@ -485,6 +498,39 @@ def root_index(pages, enwikt):
     return index, meanings
 
 
+def is_loan(w):
+    """Whether the word was borrowed from a foreign language."""
+    for e in w['e']:
+        if (re.search(LOAN_LANGS, ' '.join(e.get('o', [])[:1])[:200])
+                or EN_LOAN.search(e.get('oe', '')[:200])
+                or (e.get('op') and not re.search(r'[א-ת]', e['op'][0]))):
+            return True
+    return False
+
+
+def register(w, enwikt):
+    """How elevated or old-fashioned the word is: 1..3 for high or archaic language,
+    0 for a plain word, -1 for a loanword. Needs the rarity w['r'], since many
+    words of the Bible or the Mishna are everyday words now."""
+    senses = [s for e in w['e'] for s in e['s']]
+    first = set(senses[0]['t'])
+    tagged = lambda tags: sum(bool(tags & set(s['t'])) for s in senses)
+    score = 0
+    if HIGH_TAGS & first or tagged(HIGH_TAGS) * 2 > len(senses) or w['w'] in enwikt.high:
+        score += 2
+    elif tagged(HIGH_TAGS):
+        score += 1
+    if LAYER_TAGS & first or tagged(LAYER_TAGS) * 2 > len(senses):
+        score += 2 if w['r'] >= 3 else 1
+    examples = [x for s in senses for x in s['x']]
+    if w['r'] >= 3 and sum(x.get('k') == 's' for x in examples) * 2 > len(examples):
+        score += 1
+    if MODERN_TAGS & first:
+        score -= 2
+    score = max(0, min(3, score))
+    return score or (-1 if is_loan(w) else 0)
+
+
 def add_related(words, index, meanings, freq):
     """Gives every entry the other words of its root whose meaning is still connected,
     the more common first.
@@ -556,6 +602,7 @@ class EnWiktionary:
     def __init__(self, path):
         self.voc = collections.defaultdict(list)
         self.plain = collections.defaultdict(list)
+        self.high = set()  # spellings marked archaic, literary... in some sense
         with open(path, encoding='utf-8') as f:
             for raw in f:
                 d = json.loads(raw)
@@ -566,6 +613,9 @@ class EnWiktionary:
                 info = self.parse(d)
                 self.voc[vowel_key(canon)].append(info)
                 self.plain[NIKUD.sub('', d['word'])].append(info)
+                if any(EN_HIGH_TAGS & set(x.get('tags', []) + x.get('raw_tags', []))
+                       for x in d.get('senses', [])):
+                    self.high.add(NIKUD.sub('', d['word']))
 
     @staticmethod
     def parse(d):
@@ -727,6 +777,9 @@ def main():
         c = freq.get(w['w'], 0)
         w['r'] = 5 if c == 0 else 4 - sum(c >= cut for cut in cuts)
         dist[w['r']] += 1
+        reg = register(w, enwikt)
+        if reg:
+            w['hi'] = reg
         hp = he.get(ht)
         # a curated link is trusted; a same-named page only if it is not a disambiguation page
         if hp and (w['_wp'] or not hp['dis']):
@@ -737,6 +790,8 @@ def main():
             w['en'] = en[et]['t']
         del w['_wp']
     print('rarity distribution 1..5:', dist[1:], 'cuts:', cuts)
+    print('register -1..3:', collections.Counter(w.get('hi', 0) for w in words))
+    print('high register:', ' '.join([w['w'] for w in words if w.get('hi', 0) >= 2 and w['r'] >= 3][::20]))
     print('with he wiki:', sum('he' in w for w in words), 'with en wiki:', sum('en' in w for w in words))
 
     with open(out, 'w', encoding='utf-8') as f:

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -12,9 +13,9 @@ class FakeNotifier implements Notifier {
   Future<void> reschedule(List<Reminder> r) async => reminders = r;
 }
 
-Word word(String w, int rarity) => Word(w, rarity, [
+Word word(String w, int rarity, [int register = 0]) => Word(w, rarity, [
       Entry(w, 'שם עצם', '', [Sense('פירוש', [], [])], ['word'])
-    ]);
+    ], register: register);
 
 void main() {
   late FakeNotifier notifier;
@@ -22,6 +23,8 @@ void main() {
   final words = [
     for (var i = 0; i < 300; i++) word('נדירה$i', 5),
     for (var i = 0; i < 300; i++) word('נפוצה$i', 1),
+    for (var i = 0; i < 100; i++) word('גבוהה$i', 3, 2),
+    for (var i = 0; i < 100; i++) word('שאולה$i', 5, -1),
   ];
 
   Future<AppState> create([List<Word>? list]) async => AppState(
@@ -56,11 +59,35 @@ void main() {
     expect(s.todaysWord, upcoming);
   });
 
-  test('rare words are picked more often', () async {
+  test('mostly elevated words are picked, never the most common', () async {
     final s = await create();
     await s.sync();
-    final rare = notifier.reminders.where((r) => r.word.rarity == 5).length;
-    expect(rare, greaterThan(AppState.daysAhead * 0.75));
+    final picked = notifier.reminders.map((r) => r.word).toList();
+    expect(picked.where((w) => w.register >= 2).length,
+        greaterThan(AppState.daysAhead * 0.6));
+    expect(picked.where((w) => w.rarity == 1), isEmpty);
+  });
+
+  test('common words still come up when nothing else is left', () async {
+    final s = await create([word('א', 1), word('ב', 1)]);
+    await s.sync();
+    expect(s.todaysWord, isNotNull);
+  });
+
+  test('days planned under the old picking are planned again', () async {
+    final old = {
+      for (var i = 0; i <= AppState.daysAhead; i++)
+        dateKey(DateTime(2026, 10, 13 + i)): 'נפוצה$i',
+    };
+    SharedPreferences.setMockInitialValues({'assigned': jsonEncode(old)});
+    final s = await create();
+    await s.sync();
+    expect(s.todaysWord!.word, 'נפוצה0');
+    expect(notifier.reminders.where((r) => r.word.rarity == 1), isEmpty);
+    final planned = notifier.reminders.map((r) => r.word.word).toList();
+    final again = await create();
+    await again.sync();
+    expect(notifier.reminders.map((r) => r.word.word), planned);
   });
 
   test('a known word is replaced and never picked again', () async {

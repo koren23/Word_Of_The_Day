@@ -34,6 +34,8 @@ void main() {
 
   test('every word in the dataset is complete', () {
     expect(words.length, greaterThan(5000));
+    expect(words.where((w) => w.register >= 2 && w.rarity >= 2).length,
+        greaterThan(400));
     for (final w in words) {
       expect(w.rarity, inInclusiveRange(1, 5), reason: w.word);
       expect(w.entries.any((e) => e.english.isNotEmpty), isTrue, reason: w.word);
