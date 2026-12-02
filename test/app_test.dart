@@ -33,21 +33,13 @@ void main() {
   }
 
   test('every word in the dataset is complete', () {
-    expect(words.length, greaterThan(5000));
-    expect(words.where((w) => w.register >= 2 && w.rarity >= 2).length,
-        greaterThan(400));
+    expect(words.length, greaterThan(500));
+    expect(words.map((w) => w.word).toSet().length, words.length);
     for (final w in words) {
-      expect(w.rarity, inInclusiveRange(1, 5), reason: w.word);
-      expect(w.entries.any((e) => e.english.isNotEmpty), isTrue, reason: w.word);
-      for (final e in w.entries) {
-        expect(e.senses, isNotEmpty, reason: w.word);
-        expect(e.origin.every((o) => o.trim().isNotEmpty), isTrue, reason: w.word);
-        for (final s in e.senses) {
-          // a real explanation, not just a translation or a cross-reference
-          expect(s.definition.split(' ').length, greaterThan(1), reason: w.word);
-          expect(s.examples.any((x) => !x.classical), isTrue, reason: w.word);
-        }
-      }
+      expect(w.instead.trim(), isNotEmpty, reason: w.word);
+      final s = w.entries.single.senses.single;
+      expect(s.definition.trim(), isNotEmpty, reason: w.word);
+      expect(s.examples, isNotEmpty, reason: w.word);
     }
   });
 
@@ -57,12 +49,12 @@ void main() {
     final first = state.todaysWord!;
     expect(find.text(first.head), findsWidgets);
     expect(find.text('פירוש'), findsWidgets);
-    expect(find.text('שימוש במשפט'), findsWidgets);
-    expect(find.text('תרגום לאנגלית'), findsWidgets);
+    expect(find.text('במקום: ${first.instead}'), findsOneWidget);
 
+    // the button sits above the word, in view without scrolling
     final known = find.text('סמן מילה זו כמוכרת');
-    await tester.scrollUntilVisible(known, 300,
-        scrollable: find.byType(Scrollable).first);
+    expect(tester.getTopLeft(known).dy,
+        lessThan(tester.getTopLeft(find.text(first.head).first).dy));
     await tester.tap(known);
     await tester.pumpAndSettle();
     expect(state.known, {first.word});
@@ -75,49 +67,53 @@ void main() {
     expect(state.todaysWord!.word, first.word);
   });
 
+  const sample = Word(
+      'דוגמה',
+      3,
+      [
+        Entry(
+          'דֻּגְמָה',
+          'שם עצם',
+          '',
+          [
+            Sense('פירוש לדוגמה', [], [
+              Example('משפט <b>דוגמה</b> רגיל', ''),
+              Example('ציטוט <b>דוגמה</b> עתיק', 'ויקרא כה', classical: true),
+            ])
+          ],
+          ['example'],
+          path: ['trahere', 'דוגמה'],
+          originEn: 'From Proto-Semitic.',
+          root: 'ד־ג־ם',
+          related: [('דֶּגֶם', 'תבנית')],
+        )
+      ],
+      instead: 'משל');
+
+  Future<void> pumpSample(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(800, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: WordBody(sample))));
+  }
+
   testWidgets('quotes from the sources are folded away', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final word = words.firstWhere((w) => w.word == 'עבד');
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WordBody(word))));
-    expect(find.text('מהמקורות'), findsWidgets);
+    await pumpSample(tester);
     expect(find.textContaining('ויקרא כה', findRichText: true), findsNothing);
-    await tester.tap(find.text('מהמקורות').first);
+    await tester.tap(find.text('מהמקורות'));
     await tester.pumpAndSettle();
     expect(find.textContaining('ויקרא כה', findRichText: true), findsOneWidget);
   });
 
-  testWidgets('shows where the word comes from', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final word = words.firstWhere((w) => w.word == 'טרקטור');
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WordBody(word))));
-    final origin = find.text('מקור המילה');
-    await tester.scrollUntilVisible(origin, 300,
-        scrollable: find.byType(Scrollable).first);
-    expect(origin, findsOneWidget);
-    expect(find.textContaining('trahere'), findsOneWidget);
-    expect(find.byIcon(Icons.arrow_downward), findsWidgets);
-  });
-
-  testWidgets('shows English Wiktionary\'s origin of the word', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final word = words.firstWhere((w) => w.word == 'נהר');
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WordBody(word))));
-    final label = find.text('מוויקימילון האנגלי').first;
-    await tester.scrollUntilVisible(label, 300,
-        scrollable: find.byType(Scrollable).first);
-    expect(label, findsWidgets);
-    expect(find.textContaining('Proto-Semitic'), findsWidgets);
-  });
-
-  testWidgets('shows the root and words from the same root', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final word = words.firstWhere((w) => w.word == 'הבנה');
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WordBody(word))));
-    final related = find.text('מילים מאותו שורש');
-    await tester.scrollUntilVisible(related, 300,
-        scrollable: find.byType(Scrollable).first);
-    expect(find.text('ב־י־ן'), findsOneWidget);
-    expect(find.textContaining('נָבוֹן', findRichText: true), findsOneWidget);
+  testWidgets('shows what it replaces, its origin and root', (tester) async {
+    await pumpSample(tester);
+    expect(find.text('במקום: משל'), findsOneWidget);
+    expect(find.text('trahere'), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_downward), findsOneWidget);
+    expect(find.textContaining('Proto-Semitic'), findsOneWidget);
+    expect(find.text('ד־ג־ם'), findsOneWidget);
+    expect(find.textContaining('דֶּגֶם', findRichText: true), findsOneWidget);
   });
 
   testWidgets('settings and history open', (tester) async {

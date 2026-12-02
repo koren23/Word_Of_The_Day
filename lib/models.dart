@@ -84,6 +84,9 @@ class Entry {
 class Word {
   final String word;
 
+  /// The everyday word this one is a surprising name for.
+  final String instead;
+
   /// 1 (common) .. 5 (rare).
   final int rarity;
 
@@ -95,7 +98,10 @@ class Word {
   final String? englishWikipedia;
 
   const Word(this.word, this.rarity, this.entries,
-      {this.register = 0, this.hebrewWikipedia, this.englishWikipedia});
+      {this.instead = '',
+      this.register = 0,
+      this.hebrewWikipedia,
+      this.englishWikipedia});
 
   factory Word.fromJson(Map<String, dynamic> j) => Word(
         j['w'] as String,
@@ -103,6 +109,7 @@ class Word {
         (j['e'] as List)
             .map((e) => Entry.fromJson(e as Map<String, dynamic>))
             .toList(),
+        instead: (j['i'] ?? '') as String,
         register: (j['hi'] ?? 0) as int,
         hebrewWikipedia: j['he'] as String?,
         englishWikipedia: j['en'] as String?,

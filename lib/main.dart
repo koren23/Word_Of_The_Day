@@ -170,16 +170,16 @@ class WordBody extends StatelessWidget {
         key: ValueKey(word.word),
         padding: const EdgeInsets.all(16),
         children: [
-          WordView(word),
           if (onKnown != null)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
+              padding: const EdgeInsets.only(bottom: 12),
               child: FilledButton.tonalIcon(
                 icon: const Icon(Icons.check),
                 label: const Text('סמן מילה זו כמוכרת'),
                 onPressed: onKnown,
               ),
             ),
+          WordView(word),
         ],
       ),
     );
@@ -340,7 +340,7 @@ class SettingsScreen extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.all(16),
                 child: Text(
-                  '${state.words.length} מילים במאגר. ההגדרות, הדוגמאות והתרגומים '
+                  '${state.words.length} מילים במאגר. רוב ההגדרות, הדוגמאות והתרגומים '
                   'לקוחים מוויקימילון (רישיון CC BY-SA).',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),

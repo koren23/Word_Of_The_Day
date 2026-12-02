@@ -3,8 +3,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'models.dart';
 
-const _rarityLabels = ['', 'נפוצה', 'מוכרת', 'לא שכיחה', 'נדירה', 'נדירה מאוד'];
-
 Future<void> _open(String host, String title) => launchUrl(
       Uri.https(host, '/wiki/${title.replaceAll(' ', '_')}'),
       mode: LaunchMode.externalApplication,
@@ -38,7 +36,7 @@ class WordView extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (final e in word.entries) _EntryCard(e, word.rarity),
+        for (final e in word.entries) _EntryCard(e, word.instead),
         const SizedBox(height: 4),
         Wrap(
           spacing: 8,
@@ -63,7 +61,7 @@ class WordView extends StatelessWidget {
         ),
         TextButton(
           onPressed: () => _open('he.wiktionary.org', word.word),
-          child: Text('מקור: ויקימילון',
+          child: Text('חיפוש בוויקימילון',
               style: theme.textTheme.bodySmall
                   ?.copyWith(color: theme.colorScheme.outline)),
         ),
@@ -74,9 +72,9 @@ class WordView extends StatelessWidget {
 
 class _EntryCard extends StatelessWidget {
   final Entry entry;
-  final int rarity;
+  final String instead;
 
-  const _EntryCard(this.entry, this.rarity);
+  const _EntryCard(this.entry, this.instead);
 
   /// The everyday sentences, or the quotes from the sources.
   List<Widget> _examples(BuildContext context, {required bool classical}) {
@@ -125,6 +123,15 @@ class _EntryCard extends StatelessWidget {
                     ?.copyWith(color: scheme.primary, height: 1.5),
               ),
             ),
+            if (instead.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Center(
+                  child: Text('במקום: $instead',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.titleLarge),
+                ),
+              ),
             Center(
               child: Wrap(
                 spacing: 6,
@@ -133,7 +140,6 @@ class _EntryCard extends StatelessWidget {
                 children: [
                   if (entry.partOfSpeech.isNotEmpty) _Tag(entry.partOfSpeech),
                   if (entry.gender.isNotEmpty) _Tag(entry.gender),
-                  _Tag(_rarityLabels[rarity]),
                 ],
               ),
             ),
