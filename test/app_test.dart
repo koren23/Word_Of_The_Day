@@ -22,7 +22,7 @@ void main() {
       .toList();
 
   Future<AppState> pumpApp(WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'offDays': <String>[]});
     final state = AppState(
         words, await SharedPreferences.getInstance(), FakeNotifier(),
         random: Random(3));
@@ -122,6 +122,9 @@ void main() {
     await tester.tap(find.byIcon(Icons.settings));
     await tester.pumpAndSettle();
     expect(find.text('09:00'), findsOneWidget);
+    await tester.tap(find.text('שבת'));
+    await tester.pumpAndSettle();
+    expect(state.offDays, {DateTime.saturday});
     expect(find.text('מילים מוכרות (1)'), findsOneWidget);
     await tester.tap(find.byIcon(Icons.close));
     await tester.pumpAndSettle();

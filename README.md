@@ -7,6 +7,8 @@ from the same root, and links to the Hebrew/English Wikipedia articles.
 
 - The words are hand-picked: lesser-known Hebrew words for familiar things,
   each shown with what it replaces ("במקום: מרפסת").
+- Days chosen in the settings (by default Friday and Saturday) get no word and
+  no notification.
 - "סמן מילה זו כמוכרת" blocks a word for good; other words may come back
   after `AppState.repeatGapDays` days.
 - Notifications are scheduled `AppState.daysAhead` days ahead and are renewed

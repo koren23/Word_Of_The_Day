@@ -32,7 +32,7 @@ void main() {
       random: Random(1), now: () => now);
 
   setUp(() {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'offDays': <String>[]});
     notifier = FakeNotifier();
     now = DateTime(2026, 10, 13, 12, 0);
   });
@@ -79,7 +79,8 @@ void main() {
       for (var i = 0; i <= AppState.daysAhead; i++)
         dateKey(DateTime(2026, 10, 13 + i)): 'נפוצה$i',
     };
-    SharedPreferences.setMockInitialValues({'assigned': jsonEncode(old)});
+    SharedPreferences.setMockInitialValues(
+        {'assigned': jsonEncode(old), 'offDays': <String>[]});
     final s = await create();
     await s.sync();
     expect(s.todaysWord!.word, 'נפוצה0');
@@ -129,6 +130,37 @@ void main() {
     expect(again.todaysWord, today);
     expect(again.known, {'נדירה1'});
     expect((again.hour, again.minute), (7, 30));
+  });
+
+  test('by default there are no words on Friday and Saturday', () async {
+    SharedPreferences.setMockInitialValues({});
+    now = DateTime(2026, 10, 16, 12, 0); // a Friday
+    final s = await create();
+    await s.sync();
+    expect(s.isOffDay, isTrue);
+    expect(s.todaysWord, isNull);
+    expect(s.history, isEmpty);
+    expect(notifier.reminders.first.when, DateTime(2026, 10, 18, 9, 0));
+    expect(
+        notifier.reminders.map((r) => r.when.weekday),
+        isNot(anyOf(
+            contains(DateTime.friday), contains(DateTime.saturday))));
+  });
+
+  test('the days off can be changed and are remembered', () async {
+    SharedPreferences.setMockInitialValues({});
+    final s = await create(); // a Tuesday
+    await s.sync();
+    expect(s.todaysWord, isNotNull);
+    await s.setOffDay(DateTime.tuesday, true);
+    await s.setOffDay(DateTime.friday, false);
+    expect(s.todaysWord, isNull);
+    final days = notifier.reminders.map((r) => r.when.weekday).toSet();
+    expect(days, contains(DateTime.friday));
+    expect(days, isNot(contains(DateTime.tuesday)));
+    expect((await create()).offDays, {DateTime.tuesday, DateTime.saturday});
+    await s.setOffDay(DateTime.tuesday, false);
+    expect(s.todaysWord, isNotNull);
   });
 
   test('disabling cancels the notifications', () async {

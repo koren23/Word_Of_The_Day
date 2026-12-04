@@ -49,6 +49,17 @@ class WordOfTheDayApp extends StatelessWidget {
 
 String formatDay(DateTime d) => '${d.day}.${d.month}.${d.year}';
 
+/// The days of the week in Hebrew order, Sunday first.
+const _weekdays = [
+  (DateTime.sunday, 'ראשון'),
+  (DateTime.monday, 'שני'),
+  (DateTime.tuesday, 'שלישי'),
+  (DateTime.wednesday, 'רביעי'),
+  (DateTime.thursday, 'חמישי'),
+  (DateTime.friday, 'שישי'),
+  (DateTime.saturday, 'שבת'),
+];
+
 class HomeScreen extends StatefulWidget {
   final AppState state;
   final LocalNotifier notifier;
@@ -141,11 +152,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ],
           ),
           body: word == null
-              ? const Center(
+              ? Center(
                   child: Padding(
-                    padding: EdgeInsets.all(32),
+                    padding: const EdgeInsets.all(32),
                     child: Text(
-                      'כל המילים במאגר כבר מוכרות לך.\nאפשר להחזיר מילים דרך ההגדרות.',
+                      state.isOffDay
+                          ? 'היום אין מילה חדשה.\nאפשר לשנות את הימים דרך ההגדרות.'
+                          : 'כל המילים במאגר כבר מוכרות לך.\nאפשר להחזיר מילים דרך ההגדרות.',
                       textAlign: TextAlign.center,
                     ),
                   ),
@@ -278,7 +291,8 @@ class SettingsScreen extends StatelessWidget {
 
   Future<void> _test(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
-    final word = state.todaysWord;
+    // on a day without a word, the last one serves as the example
+    final word = state.todaysWord ?? state.history.firstOrNull?.word;
     if (word == null) return;
     if (!await notifier.requestPermission()) {
       messenger.showSnackBar(const SnackBar(
@@ -318,6 +332,26 @@ class SettingsScreen extends StatelessWidget {
                 leading: const Icon(Icons.notifications_active_outlined),
                 title: const Text('שליחת התראה לדוגמה'),
                 onTap: () => _test(context),
+              ),
+              const Divider(),
+              const ListTile(
+                leading: Icon(Icons.event_busy_outlined),
+                title: Text('ימים בלי מילה'),
+                subtitle: Text('בימים המסומנים לא תוצע מילה ולא תישלח התראה'),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final (day, label) in _weekdays)
+                      FilterChip(
+                        label: Text(label),
+                        selected: state.offDays.contains(day),
+                        onSelected: (off) => state.setOffDay(day, off),
+                      ),
+                  ],
+                ),
               ),
               const Divider(),
               ListTile(

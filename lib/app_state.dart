@@ -54,6 +54,7 @@ class AppState extends ChangeNotifier {
   static const _kMinute = 'minute';
   static const _kEnabled = 'enabled';
   static const _kPickVersion = 'pickVersion';
+  static const _kOffDays = 'offDays';
 
   final List<Word> words;
   final SharedPreferences prefs;
@@ -70,6 +71,9 @@ class AppState extends ChangeNotifier {
   late int minute;
   late bool enabled;
 
+  /// Weekdays without a word, as [DateTime.weekday] numbers.
+  late Set<int> offDays;
+
   AppState(this.words, this.prefs, this.notifier,
       {Random? random, DateTime Function()? now})
       : random = random ?? Random(),
@@ -81,6 +85,8 @@ class AppState extends ChangeNotifier {
     hour = prefs.getInt(_kHour) ?? 9;
     minute = prefs.getInt(_kMinute) ?? 0;
     enabled = prefs.getBool(_kEnabled) ?? true;
+    offDays = prefs.getStringList(_kOffDays)?.map(int.parse).toSet() ??
+        {DateTime.friday, DateTime.saturday};
   }
 
   Word? lookup(String word) => _byWord[word];
@@ -92,6 +98,8 @@ class AppState extends ChangeNotifier {
     final passed = n.hour > hour || (n.hour == hour && n.minute >= minute);
     return passed ? today : DateTime(n.year, n.month, n.day - 1);
   }
+
+  bool get isOffDay => offDays.contains(currentDay.weekday);
 
   Word? get todaysWord => _byWord[assigned[dateKey(currentDay)]];
 
@@ -146,6 +154,10 @@ class AppState extends ChangeNotifier {
     for (var i = 0; i <= daysAhead; i++) {
       final d = DateTime(day.year, day.month, day.day + i);
       final key = dateKey(d);
+      if (offDays.contains(d.weekday)) {
+        assigned.remove(key);
+        continue;
+      }
       var word = _byWord[assigned[key]];
       if (word == null || (i > 0 && known.contains(word.word))) {
         assigned.remove(key);
@@ -175,7 +187,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> unmarkKnown(String word, {bool restoreToday = false}) async {
     known.remove(word);
-    if (restoreToday) assigned[dateKey(currentDay)] = word;
+    if (restoreToday && !isOffDay) assigned[dateKey(currentDay)] = word;
     await prefs.setStringList(_kKnown, known.toList());
     await sync();
   }
@@ -185,6 +197,12 @@ class AppState extends ChangeNotifier {
     minute = m;
     await prefs.setInt(_kHour, h);
     await prefs.setInt(_kMinute, m);
+    await sync();
+  }
+
+  Future<void> setOffDay(int weekday, bool off) async {
+    off ? offDays.add(weekday) : offDays.remove(weekday);
+    await prefs.setStringList(_kOffDays, [for (final d in offDays) '$d']);
     await sync();
   }
 
